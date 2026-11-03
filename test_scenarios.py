@@ -5442,6 +5442,79 @@ class FakeLiveClient(FakeFaceitClient):
         ]}
 
 
+class PerfGuardScenarios(unittest.TestCase):
+    """Background apps lowered only during the game; bursts reported in the panel, not the screen."""
+
+    class Proc:
+        def __init__(self, pid, name, cpu=0.0, nice=0x20):
+            self.pid, self.info, self._nice = pid, {"name": name, "cpu_times": None}, nice
+            self.set_cpu(cpu)
+
+        def set_cpu(self, seconds):
+            self.info["cpu_times"] = SimpleNamespace(user=seconds, system=0.0)
+
+        def nice(self, value=None):
+            if value is None:
+                return self._nice
+            self._nice = value
+
+        def is_running(self):
+            return True
+
+    def make(self, settings=None):
+        import datetime as dt
+        import perf_guard as pg
+        state = {"game": False, "t": 0.0, "ram": 50.0}
+        procs = [self.Proc(1, "cs2.exe"), self.Proc(2, "git.exe"), self.Proc(3, "explorer.exe"),
+                 self.Proc(4, "code.exe", nice=pg.psutil.IDLE_PRIORITY_CLASS)]
+        reports = []
+        guard = pg.PerfGuard(lambda: state["game"], lambda: settings or {}, reports.append,
+                             processes=lambda: procs, ram_percent=lambda: state["ram"], cpu_count=2,
+                             clock=lambda: state["t"], now=lambda: dt.datetime(2026, 11, 2, 20, 1, 57))
+        return guard, state, procs, reports
+
+    def test_background_apps_are_lowered_only_while_the_game_runs(self) -> None:
+        import perf_guard as pg
+        guard, state, procs, _reports = self.make()
+        guard.tick()
+        self.assertEqual(procs[1].nice(), 0x20)  # no game: untouched
+        state["game"] = True
+        guard.tick()
+        self.assertEqual(procs[1].nice(), pg.psutil.BELOW_NORMAL_PRIORITY_CLASS)
+        self.assertEqual(procs[2].nice(), 0x20)  # not in the list
+        self.assertEqual(procs[0].nice(), 0x20)  # the game itself never
+        self.assertEqual(procs[3].nice(), pg.psutil.IDLE_PRIORITY_CLASS)  # already lower: left alone
+        state["game"] = False
+        guard.tick()
+        self.assertEqual(procs[1].nice(), 0x20)  # back to its own priority
+        self.assertEqual(procs[3].nice(), pg.psutil.IDLE_PRIORITY_CLASS)
+
+    def test_report_names_the_burst_after_the_game(self) -> None:
+        guard, state, procs, reports = self.make()
+        state["game"] = True
+        guard.tick()
+        state["t"] += 3.0
+        procs[1].set_cpu(2.0)  # git: 2 s of CPU in 3 s on 2 cores = 33 %
+        procs[0].set_cpu(5.0)  # the game's own load is never a "spike"
+        guard.tick()
+        state["game"] = False
+        guard.tick()
+        self.assertEqual(len(reports), 1)
+        self.assertIn("1 yük sıçraması", reports[0])
+        self.assertIn("git %33 (20:01)", reports[0])
+
+    def test_quiet_game_and_switches(self) -> None:
+        guard, state, procs, reports = self.make({"perf_lower_background": False})
+        state["game"] = True
+        guard.tick()
+        self.assertEqual(procs[1].nice(), 0x20)
+        state["t"] += 3.0
+        guard.tick()
+        state["game"] = False
+        guard.tick()
+        self.assertEqual(reports, ["Oyun raporu: temiz, sıçrama yok"])
+
+
 class GHubProfileGuardScenarios(unittest.TestCase):
     """G HUB missed CS2's first focus and kept 1200 DPI: switch it to the game's profile."""
 

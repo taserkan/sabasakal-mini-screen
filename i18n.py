@@ -122,6 +122,11 @@ ENGLISH: dict[str, str] = {
         "display are set; when it closes everything goes back."
     ),
     "Oyun profillerini kullan": "Use game profiles",
+    # v1.5.3 performance
+    "Performans": "Performance",
+    "Oyun açıkken arka plan uygulamalarının önceliğini düşür": "Lower background apps' priority while a game runs",
+    "Oyun bitince takılma raporu göster": "Show a stutter report when the game ends",
+    "Son oyun raporu henüz yok": "No game report yet",
     "Otomatik": "Automatic",
     "Oyunlar": "Games",
     "+ Oyun ekle": "+ Add game",

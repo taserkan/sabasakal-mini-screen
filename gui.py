@@ -68,6 +68,7 @@ from energy_runtime import (
 from faceit_runtime import FaceitMatch, FaceitMonitor, FaceitSnapshot, protect_secret
 from faceit_live import FaceitLiveMonitor
 from ghub_profiles import GHubProfileGuard
+from perf_guard import PerfGuard
 from audio_devices import (
     default_output_device_id, list_output_devices, set_default_output_device,
 )
@@ -91,7 +92,7 @@ from zowie_runtime import (
 RUN_VALUE_NAME = "CS2Screen"
 STARTUP_TASK_NAME = "SabasakalMiniScreen"
 STARTUP_SHORTCUT_NAME = "Sabasakal Mini Screen.lnk"
-APP_VERSION = "1.5.2"
+APP_VERSION = "1.5.3"
 APP_DATA = Path(os.environ.get("APPDATA", Path.home())) / "CS2Screen"
 SETTINGS_PATH = APP_DATA / "settings.json"
 RUNTIME_LOG_PATH = APP_DATA / "runtime.log"
@@ -608,6 +609,10 @@ DEFAULT_SETTINGS = {
     "game_profiles_enabled": True,
     # While a profile game is in front, keep G HUB on that game's own profile.
     "ghub_profile_guard": True,
+    # Game-time housekeeping (perf_guard): background apps at below-normal
+    # priority, stutter report in the control panel when the game closes.
+    "perf_lower_background": True,
+    "perf_game_report": True,
     "game_profiles": [],
 }
 TOAST_SECONDS = 3.0
@@ -1405,7 +1410,8 @@ def load_settings() -> dict:
             }
         if isinstance(saved.get("zowie_auto_mode"), bool):
             settings["zowie_auto_mode"] = saved["zowie_auto_mode"]
-        for flag in ("screen_off_when_locked", "update_check", "network_stop_leftovers", "ghub_profile_guard"):
+        for flag in ("screen_off_when_locked", "update_check", "network_stop_leftovers", "ghub_profile_guard",
+                     "perf_lower_background", "perf_game_report"):
             if isinstance(saved.get(flag), bool):
                 settings[flag] = saved[flag]
         if saved.get("ui_theme") in UI_THEMES:
@@ -1962,6 +1968,13 @@ class ControlPanel(QWidget):
             enabled=lambda: bool(self.settings.get("ghub_profile_guard", True)),
             log=_runtime_log,
         )
+        # RAM warning / background priority / stutter report; started by main().
+        self.perf_guard = PerfGuard(
+            game_running=cs2_is_running,
+            settings=lambda: self.settings,
+            notify=self._set_game_report,
+            log=_runtime_log,
+        )
         # The FACEIT match being played (room read from the browser); started by main().
         self.faceit_live = FaceitLiveMonitor(
             settings=lambda: self.settings,
@@ -2011,6 +2024,7 @@ class ControlPanel(QWidget):
         self.zowie_status_timer.timeout.connect(self._refresh_energy_readout)
         self.zowie_status_timer.timeout.connect(self._network_tick)
         self.zowie_status_timer.timeout.connect(self._refresh_preview_visibility)
+        self.zowie_status_timer.timeout.connect(self._refresh_game_report)
         self.zowie_status_timer.start(1000)
         self._refresh_zowie_status()
         self.update_status_label.setText(self._tr("Henüz denetlenmedi"))
@@ -2793,6 +2807,25 @@ class ControlPanel(QWidget):
         self.ghub_guard_check.toggled.connect(
             lambda checked: self._set_live_setting("ghub_profile_guard", bool(checked)))
         games_grid.addWidget(self.ghub_guard_check, 5, 1, Qt.AlignmentFlag.AlignLeft)
+        games_grid.addWidget(self._label("Performans"), 6, 0, Qt.AlignmentFlag.AlignTop)
+        perf_box = QVBoxLayout()
+        perf_box.setSpacing(4)
+        for key, label, tip in (
+            ("perf_lower_background", "Oyun açıkken arka plan uygulamalarının önceliğini düşür",
+             "git, VS Code, ChatGPT, Slack, OneDrive, Discord… 'normalin altı' önceliğe alınır, oyun "
+             "kapanınca eski haline döner. Hiçbir uygulama kapatılmaz."),
+            ("perf_game_report", "Oyun bitince takılma raporu göster",
+             "Oyun sırasında başka bir uygulamanın ani işlemci yükü ve RAM sıkışması kaydedilir."),
+        ):
+            check = QCheckBox(label)
+            check.setToolTip(tip)
+            check.setChecked(bool(self.settings.get(key, True)))
+            check.toggled.connect(lambda checked, key=key: self._set_live_setting(key, bool(checked)))
+            perf_box.addWidget(check)
+        self.perf_report_label = self._label("Son oyun raporu henüz yok", "device")
+        self.perf_report_label.setWordWrap(True)
+        perf_box.addWidget(self.perf_report_label)
+        games_grid.addLayout(perf_box, 6, 1)
         games.addWidget(games_card)
         self._rebuild_profile_rows()
 
@@ -3689,6 +3722,15 @@ class ControlPanel(QWidget):
         label, at = self._toast
         return label if label and time.monotonic() - at < TOAST_SECONDS else ""
 
+    def _set_game_report(self, text: str) -> None:
+        """From the perf guard thread; shown by _refresh_game_report on the GUI thread."""
+        self._game_report = f"{dt.datetime.now():%H:%M} · {text}"
+
+    def _refresh_game_report(self) -> None:
+        report = getattr(self, "_game_report", "")
+        if report and self.perf_report_label.text() != report:
+            self.perf_report_label.setText(report)
+
     def _show_from_tray(self) -> None:
         self.showNormal()
         self.ensurePolished()
@@ -3703,6 +3745,7 @@ class ControlPanel(QWidget):
         self.faceit_monitor.stop(timeout=1.0)
         self.faceit_live.stop(timeout=1.0)
         self.ghub_guard.stop(timeout=1.0)
+        self.perf_guard.stop(timeout=1.0)
         self.profile_monitor.stop(timeout=1.0)
         self.profile_monitor.restore_now()
         self.unregister_session_notifications()
@@ -3745,6 +3788,7 @@ class ControlPanel(QWidget):
         self.faceit_monitor.stop(timeout=1.0)
         self.faceit_live.stop(timeout=1.0)
         self.ghub_guard.stop(timeout=1.0)
+        self.perf_guard.stop(timeout=1.0)
         self.profile_monitor.stop(timeout=1.0)
         self.profile_monitor.restore_now()
         self.unregister_session_notifications()
@@ -3847,6 +3891,7 @@ class ControlPanel(QWidget):
                 "faceit_nickname", "faceit_key_protected",
                 "game_profiles_enabled", "game_profiles", "screen_transition",
                 "network_stop_leftovers", "ghub_profile_guard",
+                "perf_lower_background", "perf_game_report",
             )},
         }
 
@@ -5264,6 +5309,7 @@ def main() -> int:
         panel.faceit_monitor.start()
         panel.faceit_live.start()
         panel.ghub_guard.start()
+        panel.perf_guard.start()
         panel.profile_monitor.start()
         panel.start_network_watch()
         panel.register_session_notifications()
