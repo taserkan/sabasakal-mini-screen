@@ -613,6 +613,7 @@ DEFAULT_SETTINGS = {
     # priority, stutter report in the control panel when the game closes.
     "perf_lower_background": True,
     "perf_game_report": True,
+    "perf_free_cursor": True,
     "game_profiles": [],
 }
 TOAST_SECONDS = 3.0
@@ -1411,7 +1412,7 @@ def load_settings() -> dict:
         if isinstance(saved.get("zowie_auto_mode"), bool):
             settings["zowie_auto_mode"] = saved["zowie_auto_mode"]
         for flag in ("screen_off_when_locked", "update_check", "network_stop_leftovers", "ghub_profile_guard",
-                     "perf_lower_background", "perf_game_report"):
+                     "perf_lower_background", "perf_game_report", "perf_free_cursor"):
             if isinstance(saved.get(flag), bool):
                 settings[flag] = saved[flag]
         if saved.get("ui_theme") in UI_THEMES:
@@ -2816,6 +2817,9 @@ class ControlPanel(QWidget):
              "kapanınca eski haline döner. Hiçbir uygulama kapatılmaz."),
             ("perf_game_report", "Oyun bitince takılma raporu göster",
              "Oyun sırasında başka bir uygulamanın ani işlemci yükü ve RAM sıkışması kaydedilir."),
+            ("perf_free_cursor", "Oyunda kaybolan imleci düzelt (Codex bilgisayar kullanımı)",
+             "Codex'in bilgisayar kullanımı yardımcısı görev bitince imleci bırakmıyor. Oyun açıkken "
+             "yalnız o kapatılır; Codex açık kalır ve sonraki görevde yeniden başlatır."),
         ):
             check = QCheckBox(label)
             check.setToolTip(tip)
@@ -3891,7 +3895,7 @@ class ControlPanel(QWidget):
                 "faceit_nickname", "faceit_key_protected",
                 "game_profiles_enabled", "game_profiles", "screen_transition",
                 "network_stop_leftovers", "ghub_profile_guard",
-                "perf_lower_background", "perf_game_report",
+                "perf_lower_background", "perf_game_report", "perf_free_cursor",
             )},
         }
 

@@ -127,6 +127,7 @@ ENGLISH: dict[str, str] = {
     "Oyun açıkken arka plan uygulamalarının önceliğini düşür": "Lower background apps' priority while a game runs",
     "Oyun bitince takılma raporu göster": "Show a stutter report when the game ends",
     "Son oyun raporu henüz yok": "No game report yet",
+    "Oyunda kaybolan imleci düzelt (Codex bilgisayar kullanımı)": "Fix the missing cursor in games (Codex computer use)",
     "Otomatik": "Automatic",
     "Oyunlar": "Games",
     "+ Oyun ekle": "+ Add game",

@@ -7,9 +7,10 @@ While a game runs (cs2.exe by default):
   game needs; each process gets its own priority back when the game exits
   (or when the app quits);
 * CPU bursts of other processes and RAM pressure are noted, and a short
-  report is shown in the control panel when the game closes.
+  report is shown in the control panel when the game closes;
+* Codex's computer-use helper is closed, because it hides the game's cursor.
 
-Nothing is ever killed, suspended or raised in priority.
+Nothing else is ever killed, suspended or raised in priority.
 """
 from __future__ import annotations
 
@@ -29,6 +30,9 @@ DEFAULT_BACKGROUND = (
     "git.exe", "code.exe", "bun.exe", "chatgpt.exe", "slack.exe", "onedrive.exe",
     "discord.exe", "codex.exe",
 )
+# Codex's computer-use helper keeps the cursor after a task ends: the cursor is
+# missing in CS2's menus until it exits. Codex starts it again on its next task.
+CURSOR_HOLDERS = ("codex-computer-use.exe",)
 IGNORED = {"system idle process", "system", "idle", "memory compression", "registry"}
 
 
@@ -102,11 +106,16 @@ class PerfGuard:
             return
         lower = bool(self._settings().get("perf_lower_background", True))
         background = self._background() if lower else set()
+        free_cursor = bool(self._settings().get("perf_free_cursor", True))
         now, sample = self._clock(), {}
         for process in self._processes():
             try:
                 name = (process.info["name"] or "").lower()
                 times = process.info["cpu_times"]
+                if free_cursor and name in CURSOR_HOLDERS:
+                    process.kill()
+                    self._log(f"perf: {name} closed, it was holding the mouse cursor")
+                    continue
                 if not name or times is None:
                     continue
                 sample[process.pid] = (name, times.user + times.system)

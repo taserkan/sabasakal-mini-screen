@@ -5514,6 +5514,27 @@ class PerfGuardScenarios(unittest.TestCase):
         guard.tick()
         self.assertEqual(reports, ["Oyun raporu: temiz, sıçrama yok"])
 
+    def test_codex_computer_use_is_closed_only_during_the_game(self) -> None:
+        killed = []
+
+        class Holder(self.Proc):
+            def kill(self):
+                killed.append(self.pid)
+
+        guard, state, procs, _reports = self.make()
+        procs.append(Holder(9, "codex-computer-use.exe"))
+        guard.tick()
+        self.assertEqual(killed, [])  # no game: left alone
+        state["game"] = True
+        guard.tick()
+        self.assertEqual(killed, [9])
+        guard, state, procs, _reports = self.make({"perf_free_cursor": False})
+        procs.append(Holder(9, "codex-computer-use.exe"))
+        killed.clear()
+        state["game"] = True
+        guard.tick()
+        self.assertEqual(killed, [])
+
 
 class GHubProfileGuardScenarios(unittest.TestCase):
     """G HUB missed CS2's first focus and kept 1200 DPI: switch it to the game's profile."""
