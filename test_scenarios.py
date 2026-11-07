@@ -5743,6 +5743,16 @@ class FaceitLiveScenarios(unittest.TestCase):
         self.assertEqual(card.tobytes(), empty.tobytes())
         self.assertNotIn("faceit_live", sn.CAROUSEL_PAGES)  # pinned only
 
+    def test_live_screen_shows_own_elo_even_before_the_api_returns_it(self) -> None:
+        import faceit_live as fl
+        import screens_new as sn
+        team = lambda mine, elo: fl.LiveTeam("t", (fl.LivePlayer("p", "n", 7, elo),), mine=mine)
+        live = fl.LiveMatch("1-x", "ONGOING", "Mirage", (team(True, 1800), team(False, 1900)))
+        with_card = sn.render_new_screen(sn.NewScreenContext(
+            metrics={}, page="faceit_live", faceit_live=live, faceit=SimpleNamespace(elo=1487, last_change=None)))
+        without = sn.render_new_screen(sn.NewScreenContext(metrics={}, page="faceit_live", faceit_live=live))
+        self.assertNotEqual(with_card.tobytes(), without.tobytes())  # 1487 from the card instead of "—"
+
 
 class FaceitScenarios(unittest.TestCase):
     """v1.4: FACEIT card from the official Data API with a DPAPI-protected key."""

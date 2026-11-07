@@ -1217,13 +1217,14 @@ def _change_color(value: int) -> str:
 
 
 def render_faceit_live_page(ctx: NewScreenContext) -> Image.Image:
-    """The FACEIT match being played: both teams' average ELO, the map and each
-    team's record on it, and the approximate ELO at stake."""
+    """The FACEIT match being played: own ELO large in the middle, both teams'
+    average ELO smaller at the sides with their record on the map, and the
+    approximate ELO at stake."""
     live = ctx.faceit_live
     if live is None or not getattr(live, "ready", False):
         return render_faceit_page(ctx)
     image, draw, background = _idle_page(ctx)
-    # Header: map on the left; own ELO and the previous match's change on the right.
+    # Header: map on the left; the previous match's change on the right.
     text(draw, (14, 88), live.map_name or _t(ctx, "Harita seçiliyor…"), 22,
          TEXT if live.map_name else WHITE, anchor="ls")
     right = WIDTH - 14
@@ -1231,22 +1232,25 @@ def render_faceit_live_page(ctx: NewScreenContext) -> Image.Image:
     if change is not None:
         label = f"{_t(ctx, 'Önceki maç')} {_signed(change)}"
         right -= text(draw, (right, 88), label, 15, _change_color(change), anchor="rs") + 12
-    if live.my_elo is not None:
-        right -= text(draw, (right, 88), str(live.my_elo), 15, TEXT, anchor="rs") + 6
     text(draw, (right, 88), "FACEIT", 15, FACEIT_ORANGE, anchor="rs")
     draw.line((14, 102, WIDTH - 14, 102), fill=panel_color(background, 0.14), width=1)
+    # Own ELO is the big number, so the team averages are not mistaken for it.
+    my_elo = live.my_elo if live.my_elo is not None else getattr(ctx.faceit, "elo", None)
+    text(draw, (WIDTH / 2, 130), _t(ctx, "Sen"), 13, FACEIT_ORANGE, anchor="ms")
+    text(draw, (WIDTH / 2, 194), str(my_elo) if my_elo is not None else "—", 58, TEXT,
+         condensed=True, anchor="ms")
+    text(draw, (WIDTH / 2, 214), "ELO", 12, WHITE, anchor="ms")
     # Own team on the left, rival on the right: label, average ELO, map record.
     teams = sorted(live.teams, key=lambda team: not team.mine)
-    text(draw, (WIDTH / 2, 170), "vs", 18, WHITE, anchor="ms")
-    for center, team in zip((WIDTH * 0.25, WIDTH * 0.75), teams):
+    for center, team in zip((WIDTH * 0.15, WIDTH * 0.85), teams):
         label = _t(ctx, "Sizin takım") if team.mine else _t(ctx, "Rakip")
         text(draw, (center, 130), label, 13, FACEIT_ORANGE if team.mine else WHITE, anchor="ms")
-        text(draw, (center, 190), str(team.avg_elo), 58, TEXT, condensed=True, anchor="ms")
+        text(draw, (center, 180), str(team.avg_elo), 32, TEXT, condensed=True, anchor="ms")
+        text(draw, (center, 198), _t(ctx, "Takım ort."), 12, WHITE, anchor="ms")
         rate = team.map_win_rate
         if live.map_name and rate is not None:
-            text(draw, (center, 226), f"{live.map_name} {_pct(rate)}", 18,
+            text(draw, (center, 226), f"{live.map_name} {_pct(rate)}", 16,
                  GREEN if rate >= 50 else RED, condensed=True, anchor="ms")
-    text(draw, (WIDTH / 2, 208), _t(ctx, "ort. ELO"), 12, WHITE, anchor="ms")
     draw.line((14, 250, WIDTH - 14, 250), fill=panel_color(background, 0.14), width=1)
     estimate = live.elo_estimate()
     if estimate is not None:

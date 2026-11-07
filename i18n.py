@@ -166,6 +166,8 @@ ENGLISH: dict[str, str] = {
     "Önceki maç": "Last match",
     "Harita seçiliyor…": "Map vote…",
     "ort. ELO": "avg ELO",
+    "Sen": "You",
+    "Takım ort.": "Team avg",
     "{map} verisi yok": "no {map} data",
     "{wins}/{matches} maç kazanılmış": "{wins}/{matches} matches won",
     "Oyun öndeyken G HUB'ı oyunun profiline geçir": "Keep G HUB on the game's profile while the game is in front",
