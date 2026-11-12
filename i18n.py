@@ -128,6 +128,35 @@ ENGLISH: dict[str, str] = {
     "Oyun bitince takılma raporu göster": "Show a stutter report when the game ends",
     "Son oyun raporu henüz yok": "No game report yet",
     "Oyunda kaybolan imleci düzelt (Codex bilgisayar kullanımı)": "Fix the missing cursor in games (Codex computer use)",
+    # v1.5.5 ping guard
+    "Ping koruyucu": "Ping guard",
+    "Ping koruyucuyu kullan": "Use the ping guard",
+    "Bölgeler": "Regions",
+    "Fark eşiği": "Gap threshold",
+    "Ölçüm": "Measurement",
+    "Henüz ölçülmedi": "Not measured yet",
+    "Şimdi ölç": "Measure now",
+    "Kapalı": "Off",
+    "Ölçülüyor…": "Measuring…",
+    "Seçili bölge yok": "No region selected",
+    "Son ölçüm": "Last measured",
+    "oyun açık, değişiklik yok": "game running, nothing changes",
+    "{count} yavaş sunucu kapalı": "{count} slow relay(s) closed",
+    "hepsi açık": "all open",
+    "Valve sunucu listesi alınamadı": "Could not get Valve's relay list",
+    "Viyana": "Vienna", "Varşova": "Warsaw", "Londra": "London",
+    "Valve maçlarında Steam, bir bölgedeki aktarma sunucularından birini seçer; biri diğerlerinden ~10 ms yavaş olabilir. CS2 kapalıyken yavaş olanlara giden yol kapatılır, Steam hızlılardan birini seçer. FACEIT maçlarını etkilemez.": (
+        "In Valve matches Steam picks one of a region's relays; one can be ~10 ms slower than "
+        "the others. While CS2 is closed the way to the slow ones is shut, so Steam picks a fast "
+        "one. FACEIT matches are not affected."
+    ),
+    "Bölgenin en hızlı sunucusundan bu kadar yavaş olanlar kapatılır.":
+        "Relays this much slower than the region's fastest are closed.",
+    "Her bölgede en az 2 sunucu hep açık kalır; oyun açıkken hiçbir şey değişmez. Kapatma yalnızca Valve'ın listesindeki adreslere, geçici bir yönlendirmeyle yapılır: kapatınca, uygulamadan çıkınca ya da bilgisayar yeniden başlayınca kalkar. Güvenlik duvarı gerekmez.": (
+        "At least 2 relays stay open in every region and nothing changes while the game runs. "
+        "Only addresses from Valve's list are closed, with a temporary route that goes away when "
+        "you switch this off, quit the app or restart the PC. No firewall needed."
+    ),
     "Otomatik": "Automatic",
     "Oyunlar": "Games",
     "+ Oyun ekle": "+ Add game",

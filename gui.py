@@ -69,6 +69,7 @@ from faceit_runtime import FaceitMatch, FaceitMonitor, FaceitSnapshot, protect_s
 from faceit_live import FaceitLiveMonitor
 from ghub_profiles import GHubProfileGuard
 from perf_guard import PerfGuard
+from ping_guard import DEFAULT_REGIONS, REGIONS as PING_REGIONS, THRESHOLD_MS as PING_THRESHOLD_MS, PingGuard
 from audio_devices import (
     default_output_device_id, list_output_devices, set_default_output_device,
 )
@@ -92,7 +93,7 @@ from zowie_runtime import (
 RUN_VALUE_NAME = "CS2Screen"
 STARTUP_TASK_NAME = "SabasakalMiniScreen"
 STARTUP_SHORTCUT_NAME = "Sabasakal Mini Screen.lnk"
-APP_VERSION = "1.5.4"
+APP_VERSION = "1.5.5"
 APP_DATA = Path(os.environ.get("APPDATA", Path.home())) / "CS2Screen"
 SETTINGS_PATH = APP_DATA / "settings.json"
 RUNTIME_LOG_PATH = APP_DATA / "runtime.log"
@@ -192,6 +193,7 @@ NAV_SECTIONS = (
     ("colors", "Renkler", "palette"),
     ("games", "Oyun profilleri", "gamepad-2"),
     ("faceit", "FACEIT", "trophy"),
+    ("ping", "Ping", "activity"),
     ("network", "Ağ araçları", "shield-check"),
     ("about", "Hakkında", "info"),
 )
@@ -614,6 +616,10 @@ DEFAULT_SETTINGS = {
     "perf_lower_background": True,
     "perf_game_report": True,
     "perf_free_cursor": True,
+    # ping_guard: slow Valve relays routed away while CS2 is closed (opt-in).
+    "ping_guard": False,
+    "ping_guard_regions": list(DEFAULT_REGIONS),
+    "ping_guard_threshold": PING_THRESHOLD_MS,
     "game_profiles": [],
 }
 TOAST_SECONDS = 3.0
@@ -1412,9 +1418,14 @@ def load_settings() -> dict:
         if isinstance(saved.get("zowie_auto_mode"), bool):
             settings["zowie_auto_mode"] = saved["zowie_auto_mode"]
         for flag in ("screen_off_when_locked", "update_check", "network_stop_leftovers", "ghub_profile_guard",
-                     "perf_lower_background", "perf_game_report", "perf_free_cursor"):
+                     "perf_lower_background", "perf_game_report", "perf_free_cursor", "ping_guard"):
             if isinstance(saved.get(flag), bool):
                 settings[flag] = saved[flag]
+        regions = saved.get("ping_guard_regions")
+        if isinstance(regions, list):
+            settings["ping_guard_regions"] = [code for code in regions if code in PING_REGIONS]
+        if isinstance(saved.get("ping_guard_threshold"), (int, float)):
+            settings["ping_guard_threshold"] = max(3.0, min(30.0, float(saved["ping_guard_threshold"])))
         if saved.get("ui_theme") in UI_THEMES:
             settings["ui_theme"] = saved["ui_theme"]
         if isinstance(saved.get("carousel_enabled"), bool):
@@ -1976,6 +1987,13 @@ class ControlPanel(QWidget):
             notify=self._set_game_report,
             log=_runtime_log,
         )
+        # Slow Valve relays routed away while CS2 is closed; started by main().
+        self.ping_guard = PingGuard(
+            settings=lambda: self.settings,
+            game_running=cs2_is_running,
+            state_path=APP_DATA / "ping-guard.json",
+            log=_runtime_log,
+        )
         # The FACEIT match being played (room read from the browser); started by main().
         self.faceit_live = FaceitLiveMonitor(
             settings=lambda: self.settings,
@@ -2026,6 +2044,7 @@ class ControlPanel(QWidget):
         self.zowie_status_timer.timeout.connect(self._network_tick)
         self.zowie_status_timer.timeout.connect(self._refresh_preview_visibility)
         self.zowie_status_timer.timeout.connect(self._refresh_game_report)
+        self.zowie_status_timer.timeout.connect(self._refresh_ping_guard)
         self.zowie_status_timer.start(1000)
         self._refresh_zowie_status()
         self.update_status_label.setText(self._tr("Henüz denetlenmedi"))
@@ -2879,6 +2898,62 @@ class ControlPanel(QWidget):
         faceit_note.setWordWrap(True)
         faceit_grid.addWidget(faceit_note, 3, 0, 1, 2)
         faceit.addWidget(faceit_card)
+
+        # Ping guard: slow Valve relays routed away (live: usable while the screen runs)
+        ping = section(
+            "ping", "Ping koruyucu",
+            "Valve maçlarında Steam, bir bölgedeki aktarma sunucularından birini seçer; biri "
+            "diğerlerinden ~10 ms yavaş olabilir. CS2 kapalıyken yavaş olanlara giden yol kapatılır, "
+            "Steam hızlılardan birini seçer. FACEIT maçlarını etkilemez.",
+        )
+        ping_card, ping_grid = group()
+        ping_grid.addWidget(self._label("Durum"), 0, 0)
+        self.ping_guard_check = QCheckBox("Ping koruyucuyu kullan")
+        self.ping_guard_check.setChecked(bool(self.settings.get("ping_guard", False)))
+        self.ping_guard_check.toggled.connect(self._ping_guard_toggled)
+        ping_grid.addWidget(self.ping_guard_check, 0, 1, Qt.AlignmentFlag.AlignLeft)
+        ping_grid.addWidget(self._label("Bölgeler"), 1, 0, Qt.AlignmentFlag.AlignTop)
+        region_grid = QGridLayout()
+        region_grid.setHorizontalSpacing(14)
+        self.ping_region_checks: dict[str, QCheckBox] = {}
+        chosen = set(self.settings.get("ping_guard_regions") or DEFAULT_REGIONS)
+        for index, (code, name) in enumerate(PING_REGIONS.items()):
+            check = QCheckBox(name)
+            check.setChecked(code in chosen)
+            check.toggled.connect(lambda _checked: self._ping_regions_changed())
+            region_grid.addWidget(check, index // 4, index % 4)
+            self.ping_region_checks[code] = check
+        ping_grid.addLayout(region_grid, 1, 1)
+        ping_grid.addWidget(self._label("Fark eşiği"), 2, 0)
+        self.ping_threshold_combo = QComboBox()
+        for value in (5, 8, 10, 15):
+            self.ping_threshold_combo.addItem(f"{value} ms", float(value))
+        current = float(self.settings.get("ping_guard_threshold", PING_THRESHOLD_MS))
+        self.ping_threshold_combo.setCurrentIndex(max(0, self.ping_threshold_combo.findData(current)))
+        self.ping_threshold_combo.setFixedHeight(34)
+        self.ping_threshold_combo.setToolTip("Bölgenin en hızlı sunucusundan bu kadar yavaş olanlar kapatılır.")
+        self.ping_threshold_combo.currentIndexChanged.connect(self._ping_threshold_changed)
+        ping_grid.addWidget(self.ping_threshold_combo, 2, 1, Qt.AlignmentFlag.AlignLeft)
+        ping_grid.addWidget(self._label("Ölçüm"), 3, 0, Qt.AlignmentFlag.AlignTop)
+        self.ping_status_label = self._label("Henüz ölçülmedi", "section")
+        self.ping_status_label.setWordWrap(True)
+        ping_grid.addWidget(self.ping_status_label, 3, 1)
+        ping_buttons = QHBoxLayout()
+        ping_buttons.setSpacing(10)
+        self.ping_measure_button = QPushButton("Şimdi ölç")
+        self.ping_measure_button.clicked.connect(lambda _checked=False: self.ping_guard.request_measure())
+        ping_buttons.addWidget(self.ping_measure_button)
+        ping_buttons.addStretch()
+        ping_grid.addLayout(ping_buttons, 4, 1)
+        ping_note = self._label(
+            "Her bölgede en az 2 sunucu hep açık kalır; oyun açıkken hiçbir şey değişmez. Kapatma "
+            "yalnızca Valve'ın listesindeki adreslere, geçici bir yönlendirmeyle yapılır: kapatınca, "
+            "uygulamadan çıkınca ya da bilgisayar yeniden başlayınca kalkar. Güvenlik duvarı gerekmez.",
+            "device",
+        )
+        ping_note.setWordWrap(True)
+        ping_grid.addWidget(ping_note, 5, 0, 1, 2)
+        ping.addWidget(ping_card)
 
         # Network tools: leftover ping boosters (live: usable while the screen runs)
         network = section(
@@ -3735,6 +3810,44 @@ class ControlPanel(QWidget):
         if report and self.perf_report_label.text() != report:
             self.perf_report_label.setText(report)
 
+    def _ping_guard_toggled(self, checked: bool) -> None:
+        self._set_live_setting("ping_guard", bool(checked))
+        if checked:
+            self.ping_guard.request_measure()
+
+    def _ping_regions_changed(self) -> None:
+        codes = [code for code, check in self.ping_region_checks.items() if check.isChecked()]
+        self._set_live_setting("ping_guard_regions", codes)
+        self.ping_guard.request_measure()
+
+    def _ping_threshold_changed(self, _index: int) -> None:
+        self._set_live_setting("ping_guard_threshold", float(self.ping_threshold_combo.currentData()))
+        self.ping_guard.request_measure()
+
+    def _refresh_ping_guard(self) -> None:
+        guard = self.ping_guard
+        if not self.settings.get("ping_guard", False):
+            text = self._tr("Kapalı")
+        elif guard.error:
+            text = self._tr(guard.error)
+        elif guard.measured_at is None:
+            text = self._tr("Ölçülüyor…")
+        else:
+            lines = []
+            for region in guard.snapshot():
+                times = " · ".join("—" if ms is None else f"{ms:.0f}" for ms, _blocked in region["relays"])
+                slow = sum(blocked for _ms, blocked in region["relays"])
+                status = (self._tr("{count} yavaş sunucu kapalı", count=slow) if slow
+                          else self._tr("hepsi açık"))
+                lines.append(f"{self._tr(region['name'])}: {times} ms · {status}")
+            lines = lines or [self._tr("Seçili bölge yok")]
+            when = dt.datetime.fromtimestamp(guard.measured_at)
+            text = "\n".join(lines + [f"{self._tr('Son ölçüm')} {when:%H:%M}"])
+            if cs2_is_running():
+                text += " · " + self._tr("oyun açık, değişiklik yok")
+        if self.ping_status_label.text() != text:
+            self.ping_status_label.setText(text)
+
     def _show_from_tray(self) -> None:
         self.showNormal()
         self.ensurePolished()
@@ -3750,6 +3863,7 @@ class ControlPanel(QWidget):
         self.faceit_live.stop(timeout=1.0)
         self.ghub_guard.stop(timeout=1.0)
         self.perf_guard.stop(timeout=1.0)
+        self.ping_guard.stop(timeout=1.0)
         self.profile_monitor.stop(timeout=1.0)
         self.profile_monitor.restore_now()
         self.unregister_session_notifications()
@@ -3793,6 +3907,7 @@ class ControlPanel(QWidget):
         self.faceit_live.stop(timeout=1.0)
         self.ghub_guard.stop(timeout=1.0)
         self.perf_guard.stop(timeout=1.0)
+        self.ping_guard.stop(timeout=1.0)
         self.profile_monitor.stop(timeout=1.0)
         self.profile_monitor.restore_now()
         self.unregister_session_notifications()
@@ -3896,6 +4011,7 @@ class ControlPanel(QWidget):
                 "game_profiles_enabled", "game_profiles", "screen_transition",
                 "network_stop_leftovers", "ghub_profile_guard",
                 "perf_lower_background", "perf_game_report", "perf_free_cursor",
+                "ping_guard", "ping_guard_regions", "ping_guard_threshold",
             )},
         }
 
@@ -5314,6 +5430,7 @@ def main() -> int:
         panel.faceit_live.start()
         panel.ghub_guard.start()
         panel.perf_guard.start()
+        panel.ping_guard.start()
         panel.profile_monitor.start()
         panel.start_network_watch()
         panel.register_session_notifications()

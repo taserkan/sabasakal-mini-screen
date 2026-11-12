@@ -5536,6 +5536,71 @@ class PerfGuardScenarios(unittest.TestCase):
         self.assertEqual(killed, [])
 
 
+class PingGuardScenarios(unittest.TestCase):
+    """Slow Valve relays are routed away while CS2 is closed; never during a match."""
+
+    CONFIG = {"pops": {"vie": {"relays": [
+        {"ipv4": "146.66.155.66"}, {"ipv4": "146.66.155.67"}, {"ipv4": "146.66.155.68"},
+        {"ipv4": "146.66.155.69"}, {"ipv4": "10.0.0.1"}, {"ipv4": "bad"},
+    ]}}}
+    TIMES = {"146.66.155.66": 49.0, "146.66.155.67": 60.0, "146.66.155.68": 49.0, "146.66.155.69": 50.0}
+
+    def make(self, settings=None, game=False):
+        import tempfile
+        import ping_guard as pg
+        state = {"game": game, "t": 1000.0, "added": [], "deleted": []}
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        guard = pg.PingGuard(
+            settings=lambda: settings if settings is not None else {"ping_guard": True},
+            game_running=lambda: state["game"], state_path=Path(folder.name) / "ping-guard.json",
+            fetch=lambda: self.CONFIG, ping=lambda ip: self.TIMES.get(ip),
+            add=lambda ip: state["added"].append(ip) or True,
+            delete=lambda ip: state["deleted"].append(ip) or True, clock=lambda: state["t"],
+        )
+        return guard, state
+
+    def test_decide_keeps_the_fast_relays_and_at_least_two_open(self) -> None:
+        import ping_guard as pg
+        self.assertEqual(pg.decide([("a", 49), ("b", 60), ("c", 49), ("d", None)]), {"b"})
+        self.assertEqual(pg.decide([("a", 40), ("b", 60), ("c", 70)]), {"c"})  # b kept: 2 open
+        self.assertEqual(pg.decide([("a", 40), ("b", 90)]), set())
+
+    def test_only_global_ipv4_relays_from_valve_are_used(self) -> None:
+        import ping_guard as pg
+        self.assertEqual(pg.relays_by_region(self.CONFIG, ["vie", "fra"])["vie"],
+                         ["146.66.155.66", "146.66.155.67", "146.66.155.68", "146.66.155.69"])
+
+    def test_slow_relay_is_routed_away_and_removed_when_switched_off(self) -> None:
+        settings = {"ping_guard": True}
+        guard, state = self.make(settings)
+        guard.tick()
+        self.assertEqual(state["added"], ["146.66.155.67"])
+        snap = guard.snapshot()[0]
+        self.assertEqual(snap["name"], "Viyana")
+        self.assertEqual(sum(b for _ms, b in snap["relays"]), 1)
+        settings["ping_guard"] = False
+        guard.tick()
+        self.assertIn("146.66.155.67", state["deleted"])
+        self.assertEqual(guard.blocked, set())
+
+    def test_nothing_changes_while_the_game_runs(self) -> None:
+        guard, state = self.make(game=True)
+        guard.request_measure()
+        guard.tick()
+        self.assertEqual(state["added"], [])
+
+    def test_routes_from_a_crashed_run_are_removed_at_start(self) -> None:
+        import tempfile
+        import ping_guard as pg
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "ping-guard.json"
+            path.write_text('{"blocked": ["146.66.155.67"]}', encoding="utf-8")
+            deleted = []
+            pg.PingGuard(lambda: {}, lambda: False, path, delete=lambda ip: deleted.append(ip) or True)
+            self.assertEqual(deleted, ["146.66.155.67"])
+
+
 class GHubProfileGuardScenarios(unittest.TestCase):
     """G HUB missed CS2's first focus and kept 1200 DPI: switch it to the game's profile."""
 
