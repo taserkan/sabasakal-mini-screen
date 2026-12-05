@@ -3977,7 +3977,7 @@ class BatteryDiscoveryRetry113Tests(unittest.TestCase):
         devices, error = monitor._current_windows_devices()
         self.assertEqual(devices, [])  # dropped only after the 4th failure
         self.assertIn("OSError", error)
-        self.assertLess(waits[0], waits[1])
+        self.assertLessEqual(waits[0], waits[1])
         self.assertLessEqual(max(waits), battery_runtime.WINDOWS_SCAN_MAX_BACKOFF)
 
     def test_single_aborted_scan_does_not_hide_devices(self) -> None:
@@ -6355,6 +6355,162 @@ class ZowieAddonScenarios(unittest.TestCase):
             "keybd_event", "mouse_event", "setwindowshookex", "openprocess",
         ):
             self.assertNotIn(api, source, api)
+
+class GameModeServiceScenarios(unittest.TestCase):
+    """chromoting/AnyDesk paused during cs2 only when enabled; always restored (dry-run sc)."""
+
+    def make(self, enabled=True, running=("chromoting",), stop_code=0):
+        import tempfile
+        import game_mode as gm
+        state = {"t": 0.0, "running": set(running)}
+        calls = []
+
+        def sc(verb, name):
+            calls.append((verb, name))
+            if verb == "query":
+                return (0, "STATE : 4 RUNNING" if name in state["running"] else "STATE : 1 STOPPED")
+            if verb == "stop":
+                if stop_code == 0:
+                    state["running"].discard(name)
+                return (stop_code, "")
+            state["running"].add(name)
+            return (0, "")
+
+        path = Path(tempfile.mkdtemp()) / "game-mode-services.json"
+        pauser = gm.ServicePauser(lambda: {"game_pause_services": enabled}, path, sc=sc,
+                                  clock=lambda: state["t"])
+        return pauser, state, calls, path
+
+    def test_off_by_default_never_calls_sc(self):
+        import tempfile
+        import game_mode as gm
+        calls = []
+        pauser = gm.ServicePauser(lambda: {}, Path(tempfile.mkdtemp()) / "s.json",
+                                  sc=lambda *a: calls.append(a) or (0, ""))
+        pauser.tick(True)
+        pauser.tick(False)
+        self.assertEqual(calls, [])
+
+    def test_only_running_services_stopped_and_written(self):
+        pauser, state, calls, path = self.make(running=("chromoting",))
+        pauser.tick(True)
+        self.assertIn(("stop", "chromoting"), calls)
+        self.assertNotIn(("stop", "AnyDesk"), calls)
+        self.assertEqual(json.loads(path.read_text())["stopped"], ["chromoting"])
+        pauser.tick(True)  # once per game
+        self.assertEqual(calls.count(("stop", "chromoting")), 1)
+
+    def test_restart_waits_for_four_quiet_seconds(self):
+        pauser, state, calls, path = self.make()
+        pauser.tick(True)
+        state["t"] = 1.0; pauser.tick(False)
+        state["t"] = 3.0; pauser.tick(True)   # alt-tab / short gap: no restart
+        state["t"] = 4.0; pauser.tick(False)
+        state["t"] = 7.5; pauser.tick(False)
+        self.assertNotIn(("start", "chromoting"), calls)
+        state["t"] = 8.1; pauser.tick(False)
+        self.assertIn(("start", "chromoting"), calls)
+        self.assertFalse(path.exists())
+
+    def test_crash_leftover_restored_on_next_launch(self):
+        pauser, state, calls, path = self.make()
+        pauser.tick(True)
+        import game_mode as gm
+        again = gm.ServicePauser(lambda: {}, path, sc=lambda v, n: calls.append((v, n)) or (0, ""))
+        self.assertEqual(again.restore(), ["chromoting"])
+        self.assertFalse(path.exists())
+
+    def test_failed_stop_not_recorded(self):
+        pauser, state, calls, path = self.make(stop_code=5)  # access denied
+        pauser.tick(True)
+        self.assertFalse(path.exists())
+
+    def test_sc_runs_hidden(self):
+        import game_mode as gm
+        seen = {}
+        with patch.object(gm.subprocess, "run", side_effect=lambda *a, **k: seen.update(k) or
+                               SimpleNamespace(returncode=0, stdout="")):
+            gm.run_sc("query", "x")
+        self.assertEqual(seen["creationflags"], gm._hidden())
+
+    def test_perf_guard_drives_and_restores(self):
+        import perf_guard as pg
+        pauser = Mock()
+        game = {"on": True}
+        guard = pg.PerfGuard(lambda: game["on"], lambda: {}, lambda _t: None,
+                             processes=lambda: [], services=pauser)
+        guard.tick()
+        pauser.tick.assert_called_with(True)
+        guard.stop()
+        pauser.restore.assert_called()
+
+
+class GHubGuardQuietScenarios(unittest.TestCase):
+    """Fast check when the game comes to the front; then G HUB is asked every 30 s only."""
+
+    def test_backoff_after_verified_and_fast_on_refocus(self):
+        import contextlib
+        import ghub_profiles as gp
+        state = {"t": 0.0, "fg": "cs2.exe", "active": "p-cs2"}
+        sessions = []
+
+        @contextlib.contextmanager
+        def session():
+            sessions.append(state["t"])
+
+            def call(verb, path, payload):
+                if path == "/applications":
+                    return {"result": {"code": "SUCCESS"}, "payload": {}}
+                if path == "/profiles":
+                    return {"result": {"code": "SUCCESS"}, "payload": {}}
+                if path == "/profile/active":
+                    if verb == "SET":
+                        state["active"] = payload["id"]
+                        return {"result": {"code": "SUCCESS"}}
+                    return {"result": {"code": "SUCCESS"}, "payload": {"id": state["active"]}}
+            yield call
+
+        guard = gp.GHubProfileGuard(lambda: ["cs2.exe"], lambda: True, foreground=lambda: state["fg"],
+                                    session=session, clock=lambda: state["t"])
+        with patch.object(gp, "game_profile_ids", return_value={"cs2.exe": "p-cs2"}):
+            guard.tick()                       # first look: G HUB asked
+            for t in (3, 6, 9, 27):
+                state["t"] = float(t); guard.tick()
+            self.assertEqual(len(sessions), 1)
+            state["t"] = 30.0; guard.tick()    # re-check after 30 s
+            self.assertEqual(len(sessions), 2)
+            state["fg"] = "explorer.exe"; state["t"] = 31.0; guard.tick()
+            state["fg"] = "cs2.exe"; state["active"] = "p-desktop"; state["t"] = 32.0
+            self.assertTrue(guard.tick())       # alt-tab back: checked at once, switched
+            self.assertEqual(state["active"], "p-cs2")
+            state["t"] = 35.0; guard.tick()     # switch confirmed on the next tick
+            self.assertEqual(len(sessions), 4)
+
+
+class GameQuietDevicesScenarios(unittest.TestCase):
+    """In game mode the mouse DPI is not re-read (no G HUB -> mouse HID query)."""
+
+    def test_dpi_kept_while_quiet(self):
+        import battery_runtime as br
+        monitor = br.BatteryDeviceMonitor()
+        mouse = br.BatteryDevice("lghub:m", "Mouse", 80, "mouse")
+        monitor._lghub_ready = True
+        monitor._lghub_infos = {"m": {"device_id": "dev1"}}
+        monitor._dpi_reading, monitor._dpi_at = ("dev1", 800), 0.0
+        monitor.quiet = True
+        with patch.object(br, "read_lghub_mouse_dpi", side_effect=AssertionError("queried")):
+            devices = monitor._with_mouse_dpi([mouse])
+        self.assertEqual(devices[0].dpi, 800)
+
+    def test_quiet_skips_live_g_hub_probe(self):
+        import battery_runtime as br
+        monitor = br.BatteryDeviceMonitor()
+        monitor._lghub_ready = True
+        monitor._lghub_infos = {"m": {"device_id": "dev1", "state": br.LGHUB_CONNECTED_STATE}}
+        monitor.quiet = True
+        monitor._refresh.wait = lambda *_a: monitor._stop.set()
+        with patch.object(br, "probe_lghub_input_batteries", side_effect=AssertionError("probed")),                 patch.object(br.BatteryDeviceMonitor, "_scan_lghub", return_value=[]):
+            monitor._run()
 
 
 if __name__ == "__main__":

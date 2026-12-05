@@ -72,7 +72,9 @@ class PerfGuard:
         cpu_count: int = psutil.cpu_count() or 1,
         clock: Callable[[], float] = time.monotonic,
         now: Callable[[], dt.datetime] = dt.datetime.now,
+        services=None,
     ) -> None:
+        self._services = services  # game_mode.ServicePauser (optional)
         self._game_running = game_running
         self._settings = settings
         self._notify = notify
@@ -97,6 +99,11 @@ class PerfGuard:
     # ---- one sample ------------------------------------------------------------
     def tick(self) -> None:
         running = bool(self._game_running())
+        if self._services is not None:
+            try:
+                self._services.tick(running)
+            except Exception as exc:
+                self._log(f"perf: game mode failed: {type(exc).__name__}: {exc}")
         if running and not self._in_game:
             self._start()
         elif not running and self._in_game:
@@ -183,6 +190,8 @@ class PerfGuard:
         if self.running:
             return
         self._stop.clear()
+        if self._services is not None:
+            self._services.restore()  # leftovers of a crash during a game
         self._thread = threading.Thread(target=self._run, name="perf-guard", daemon=True)
         self._thread.start()
 
@@ -193,6 +202,8 @@ class PerfGuard:
             thread.join(timeout=timeout)
         self._thread = None
         self.restore()
+        if self._services is not None:
+            self._services.restore()
 
     def _run(self) -> None:
         while not self._stop.is_set():

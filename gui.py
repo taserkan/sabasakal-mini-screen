@@ -68,6 +68,7 @@ from energy_runtime import (
 from faceit_runtime import FaceitMatch, FaceitMonitor, FaceitSnapshot, protect_secret
 from faceit_live import FaceitLiveMonitor
 from ghub_profiles import GHubProfileGuard
+from game_mode import ServicePauser
 from perf_guard import PerfGuard
 from ping_guard import DEFAULT_REGIONS, REGIONS as PING_REGIONS, THRESHOLD_MS as PING_THRESHOLD_MS, PingGuard
 from audio_devices import (
@@ -93,7 +94,7 @@ from zowie_runtime import (
 RUN_VALUE_NAME = "CS2Screen"
 STARTUP_TASK_NAME = "SabasakalMiniScreen"
 STARTUP_SHORTCUT_NAME = "Sabasakal Mini Screen.lnk"
-APP_VERSION = "1.5.5"
+APP_VERSION = "1.5.6"
 APP_DATA = Path(os.environ.get("APPDATA", Path.home())) / "CS2Screen"
 SETTINGS_PATH = APP_DATA / "settings.json"
 RUNTIME_LOG_PATH = APP_DATA / "runtime.log"
@@ -616,6 +617,10 @@ DEFAULT_SETTINGS = {
     "perf_lower_background": True,
     "perf_game_report": True,
     "perf_free_cursor": True,
+    # Game mode: no peripheral queries (battery/DPI/PnP) while a game runs.
+    "game_quiet_devices": True,
+    # Game mode: stop chromoting/AnyDesk while cs2 runs (opt-in, game_mode.py).
+    "game_pause_services": False,
     # ping_guard: slow Valve relays routed away while CS2 is closed (opt-in).
     "ping_guard": False,
     "ping_guard_regions": list(DEFAULT_REGIONS),
@@ -1418,7 +1423,8 @@ def load_settings() -> dict:
         if isinstance(saved.get("zowie_auto_mode"), bool):
             settings["zowie_auto_mode"] = saved["zowie_auto_mode"]
         for flag in ("screen_off_when_locked", "update_check", "network_stop_leftovers", "ghub_profile_guard",
-                     "perf_lower_background", "perf_game_report", "perf_free_cursor", "ping_guard"):
+                     "perf_lower_background", "perf_game_report", "perf_free_cursor", "ping_guard",
+                     "game_quiet_devices", "game_pause_services"):
             if isinstance(saved.get(flag), bool):
                 settings[flag] = saved[flag]
         regions = saved.get("ping_guard_regions")
@@ -1986,6 +1992,11 @@ class ControlPanel(QWidget):
             settings=lambda: self.settings,
             notify=self._set_game_report,
             log=_runtime_log,
+            services=ServicePauser(
+                settings=lambda: self.settings,
+                state_path=APP_DATA / "game-mode-services.json",
+                log=_runtime_log,
+            ),
         )
         # Slow Valve relays routed away while CS2 is closed; started by main().
         self.ping_guard = PingGuard(
@@ -2839,10 +2850,15 @@ class ControlPanel(QWidget):
             ("perf_free_cursor", "Oyunda kaybolan imleci düzelt (Codex bilgisayar kullanımı)",
              "Codex'in bilgisayar kullanımı yardımcısı görev bitince imleci bırakmıyor. Oyun açıkken "
              "yalnız o kapatılır; Codex açık kalır ve sonraki görevde yeniden başlatır."),
+            ("game_quiet_devices", "Oyunda fare/kulaklık sorgularını durdur (pil, DPI, cihaz taraması)",
+             "Oyun açıkken G HUB'a ve Windows'a cihaz sorgusu gönderilmez; ekranda son değerler kalır."),
+            ("game_pause_services", "Oyunda uzak masaüstü hizmetlerini durdur (Chrome Remote Desktop, AnyDesk)",
+             "Yalnız çalışanlar durdurulur; oyun kapanıp 4 sn geçince, uygulama açılınca ve kapanınca "
+             "yeniden başlatılır."),
         ):
             check = QCheckBox(label)
             check.setToolTip(tip)
-            check.setChecked(bool(self.settings.get(key, True)))
+            check.setChecked(bool(self.settings.get(key, DEFAULT_SETTINGS.get(key, True))))
             check.toggled.connect(lambda checked, key=key: self._set_live_setting(key, bool(checked)))
             perf_box.addWidget(check)
         self.perf_report_label = self._label("Son oyun raporu henüz yok", "device")
@@ -4011,6 +4027,7 @@ class ControlPanel(QWidget):
                 "game_profiles_enabled", "game_profiles", "screen_transition",
                 "network_stop_leftovers", "ghub_profile_guard",
                 "perf_lower_background", "perf_game_report", "perf_free_cursor",
+                "game_quiet_devices", "game_pause_services",
                 "ping_guard", "ping_guard_regions", "ping_guard_threshold",
             )},
         }
@@ -4593,6 +4610,7 @@ class ControlPanel(QWidget):
             battery_monitor.interval = (
                 PERFORMANCE_BATTERY_INTERVAL if enabled else NORMAL_BATTERY_INTERVAL
             )
+            battery_monitor.quiet = enabled and bool(self.settings.get("game_quiet_devices", True))
             if audio_wanted:
                 audio_monitor.start()
             else:
@@ -4601,7 +4619,7 @@ class ControlPanel(QWidget):
             _runtime_log(
                 f"performance mode {'on' if enabled else 'off'}; "
                 f"audio_capture={'on' if audio_wanted else 'off'}; "
-                f"battery_interval={battery_monitor.interval:.0f}s"
+                f"battery_interval={battery_monitor.interval:.0f}s; quiet_devices={battery_monitor.quiet}"
             )
         try:
             media_monitor.start()

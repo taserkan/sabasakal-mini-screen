@@ -465,6 +465,8 @@ def probe_lghub_input_batteries(
 
 
 WINDOWS_SCAN_KEEP_FAILURES = 3
+# Game mode: G HUB's device list is re-read this rarely (events still arrive).
+LGHUB_QUIET_RECONCILE_SECONDS = 120.0
 WINDOWS_SCAN_MAX_BACKOFF = 120.0
 # A full PnP enumeration lists every device node (~500); battery levels change
 # slowly and G HUB devices are updated live, so do not repeat it every 2 s.
@@ -498,6 +500,10 @@ class BatteryDeviceMonitor:
         self._windows_error = ""
         self._refresh = threading.Event()
         self._snapshot = BatterySnapshot()
+        # Game mode: no requests that make G HUB / Windows talk to the
+        # peripherals (live battery probe, DPI read, PnP scan, list reconcile).
+        # The last known values stay on screen; G HUB events still arrive.
+        self.quiet = False
         self._dpi_reading: tuple[str, int | None] | None = None
         self._dpi_at = 0.0
 
@@ -591,7 +597,9 @@ class BatteryDeviceMonitor:
         if not device_id:
             return devices
         now = time.monotonic()
-        if self._dpi_reading is None or self._dpi_reading[0] != device_id or now - self._dpi_at >= DPI_REFRESH_SECONDS:
+        if self.quiet and self._dpi_reading is not None:
+            pass  # keep the last DPI while a game runs
+        elif self._dpi_reading is None or self._dpi_reading[0] != device_id or now - self._dpi_at >= DPI_REFRESH_SECONDS:
             try:
                 self._dpi_reading = (device_id, read_lghub_mouse_dpi(device_id))
             except Exception:  # DPI is optional: never stop the battery loop
@@ -648,6 +656,9 @@ class BatteryDeviceMonitor:
         failures = 0
         while not self._stop.is_set():
             started = time.monotonic()
+            if self.quiet:
+                self._stop.wait(5.0)  # no PnP enumeration during a game
+                continue
             try:
                 devices = asyncio.run(self._scan_windows())
                 error = ""
@@ -695,7 +706,7 @@ class BatteryDeviceMonitor:
                                 "msgId": list_id, "verb": "GET",
                                 "path": "/devices/list",
                             }, separators=(",", ":")))
-                            next_reconcile = now + 2.0
+                            next_reconcile = now + (LGHUB_QUIET_RECONCILE_SECONDS if self.quiet else 2.0)
                         try:
                             message = json.loads(_receive_websocket_message(stream))
                         except socket.timeout:
@@ -873,7 +884,7 @@ class BatteryDeviceMonitor:
             try:
                 ready, device_infos = self._current_lghub_infos()
                 live_percentages: dict[str, int] = {}
-                if ready and device_infos:
+                if ready and device_infos and not self.quiet:
                     # G HUB's battery endpoint keeps answering SUCCESS with the
                     # last percentage of a powered-off headset whose dongle is
                     # still plugged in. Presence therefore comes only from the

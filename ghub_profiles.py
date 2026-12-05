@@ -28,6 +28,9 @@ import battery_runtime as br
 
 CHECK_SECONDS = 3.0
 PROFILE_ID_TYPE = "type.googleapis.com/logi.protocol.profiles.ProfileId"
+# Once the game's profile is confirmed active, G HUB is asked again only this
+# rarely while the same game stays in front (fewer websocket requests in game).
+VERIFIED_SECONDS = 30.0
 CATALOG_SECONDS = 600.0  # applications/profiles are re-read at most this often
 
 
@@ -114,6 +117,7 @@ class GHubProfileGuard:
         self._catalog: dict[str, str] = {}
         self._catalog_at: float | None = None
         self._failed = False
+        self._verified: tuple[str, float] | None = None  # (exe, when) profile confirmed
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -123,10 +127,13 @@ class GHubProfileGuard:
             return False
         exe = self._foreground()
         if not exe or exe not in {name.lower() for name in self._game_exes()}:
+            self._verified = None  # next time the game comes to the front: check at once
+            return False
+        now = self._clock()
+        if self._verified is not None and self._verified[0] == exe                 and now - self._verified[1] < VERIFIED_SECONDS:
             return False
         try:
             with self._session() as call:
-                now = self._clock()
                 if self._catalog_at is None or now - self._catalog_at >= CATALOG_SECONDS:
                     self._catalog = game_profile_ids(_ok(call("GET", "/applications", None)),
                                                      _ok(call("GET", "/profiles", None)))
@@ -136,9 +143,11 @@ class GHubProfileGuard:
                     return False  # G HUB has no profile of its own for this game
                 active = (_ok(call("GET", "/profile/active", None)) or {}).get("id")
                 if active == target:
+                    self._verified = (exe, now)
                     return False
                 result = call("SET", "/profile/active", {"@type": PROFILE_ID_TYPE, "id": target})
             self._failed = False
+            self._verified = None  # confirm the switch on the next tick
             switched = _ok(result) is not None or str(
                 ((result or {}).get("result") or {}).get("code", "")).upper() == "SUCCESS"
             self._log(f"ghub: {exe} profile was not active -> "
